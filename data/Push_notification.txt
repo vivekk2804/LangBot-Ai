@@ -1,0 +1,43 @@
+
+				Steps & End to end Flow for Push Notification.
+		
+		
+		1) Create Firebase Project
+			-> Firebase gives you a project
+			-> Enables Cloud Messaging (FCM)
+			
+		2)Connect App to Firebase
+			-> Add google-services.json in Android
+			-> Install Firebase packages
+		
+		3)Get FCM Token (VERY IMPORTANT)
+		    -> Device → generates → FCM Token
+			-> Each device has unique token
+			-> Firebase uses this to send notification
+			
+		4)Store Token (IMPORTANT)
+			-> Local (AsyncStorage)  
+			-> Backend (recommended for real apps)
+			
+		5)Decide HOW You Will Send Notifications
+			-> OPTION A: Firebase Console (Manual)
+			-> OPTION B: Backend Server (REAL WORLD)
+			
+		6)Send Notification via Firebase
+			-> Firebase delivers it to device
+		
+		7)App Receives Notification
+		8)Show Notification (Notifee)
+		9)Handle Click (Navigation)
+	
+
+			Collage Name : Arrdekta Institute of Technology                                                                               
+			Duration : 2021-2025
+			Skills: React JS, NEXT JS, Tailwind Css, PHP, REACT-NATIVE
+			Hobbies:  Explore new Technology, Travelling,
+			Bio: Vivek is a dedicated Frontend Developer with hands-on experience in crafting dynamic and responsive applications
+			using React, Next.js, Tailwind CSS, and React Native. He focuses on delivering seamless 
+			user experiences, optimized performance, and clean, maintainable code.
+			His ability to transform ideas into intuitive interfaces makes him a valuable contributor to modern digital products
+			
+	

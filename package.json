@@ -1,0 +1,27 @@
+{
+  "name": "langchain-starter",
+  "version": "1.0.0",
+  "description": "",
+  "main": "src/index.js",
+  "type": "module",
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@langchain/community": "^0.2.33",
+    "@langchain/core": "^1.1.46",
+    "@langchain/google-genai": "^2.1.30",
+    "@langchain/groq": "^0.0.10",
+    "@langchain/langgraph": "^1.2.9",
+    "@langchain/ollama": "^1.2.7",
+    "cors": "^2.8.6",
+    "dotenv": "^16.4.5",
+    "express": "^5.2.1",
+    "langchain": "^0.2.20",
+    "pdf-parse": "^2.4.5",
+    "zod": "^4.4.3"
+  }
+}
