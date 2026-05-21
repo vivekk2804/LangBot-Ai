@@ -1,15 +1,12 @@
-import { ChatOllama } from "@langchain/ollama";
+import { ChatCohere } from "@langchain/cohere";
 import express from "express";
 import cors from "cors";
 import fs from "fs";
 import { MemoryVectorStore } from "langchain/vectorstores/memory";
-import {
-  GoogleGenerativeAIEmbeddings,
-  ChatGoogleGenerativeAI,
-} from "@langchain/google-genai";
-import { ChatGroq } from "@langchain/groq";
+import { GoogleGenerativeAIEmbeddings } from "@langchain/google-genai";
 import { RecursiveCharacterTextSplitter } from "langchain/text_splitter";
 import "dotenv/config";
+import { z } from "zod";
 
 import { TavilySearchResults } from "@langchain/community/tools/tavily_search";
 import { createRetrieverTool } from "langchain/tools/retriever";
@@ -18,35 +15,37 @@ import {
   ChatPromptTemplate,
   MessagesPlaceholder,
 } from "@langchain/core/prompts";
-import {
-  HumanMessage,
-  AIMessage,
-  SystemMessage,
-} from "@langchain/core/messages";
-import { DynamicTool } from "@langchain/core/tools";
+import { HumanMessage, AIMessage } from "@langchain/core/messages";
+import { DynamicStructuredTool } from "@langchain/core/tools";
 
 const app = express();
 app.use(cors());
 app.use(express.json());
 
 let vectorStore;
-
 const HISTORY_FILE = "data/history.json";
-let chatHistory = [];
+let chatSessions = {};
 
+// Load existing history safely
 if (fs.existsSync(HISTORY_FILE)) {
   try {
-    chatHistory = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf-8"));
+    const rawData = fs.readFileSync(HISTORY_FILE, "utf-8");
+    const parsedData = JSON.parse(rawData);
+    if (Array.isArray(parsedData)) {
+      chatSessions = { Old_Chat: parsedData };
+    } else {
+      chatSessions = parsedData;
+    }
   } catch (e) {
-    chatHistory = [];
+    chatSessions = {};
   }
 }
 
-// 🚀 Naya Local Dimaag - Fast & Strict Tool Calling
-const llm = new ChatOllama({
-  model: "llama3.1",
+// 🚀 Cloud Dimaag
+const llm = new ChatCohere({
+  apiKey: process.env.COHERE_API_KEY,
+  model: "command-r-plus-08-2024",
   temperature: 0.1,
-  maxRetries: 1, // Retries kam kar diye taaki fass na jaye
 });
 
 const VECTOR_STORE_FILE = "data/vector_store.json";
@@ -59,89 +58,135 @@ async function initializeRAG() {
 
   if (fs.existsSync(VECTOR_STORE_FILE)) {
     console.log("🔄 Existing Database mil gaya! Loading from JSON...");
-    const savedData = JSON.parse(fs.readFileSync(VECTOR_STORE_FILE, "utf-8"));
+    const savedData = JSON.parse(
+      await fs.promises.readFile(VECTOR_STORE_FILE, "utf-8"),
+    );
 
     vectorStore = new MemoryVectorStore(embeddings);
     vectorStore.memoryVectors = savedData;
     console.log("✅ RAG Database Loaded in milliseconds!");
   } else {
     console.log("⚙️ Naya Database ban raha hai. Isme thoda time lagega...");
-    if (fs.existsSync("data/shop_info.txt")) {
-      const text = fs.readFileSync("data/Push_notification.txt", "utf-8");
+    if (fs.existsSync("data/document.txt")) {
+      const text = await fs.promises.readFile("data/document.txt", "utf-8");
       const splitter = new RecursiveCharacterTextSplitter({
-        chunkSize: 300,
-        chunkOverlap: 50,
+        chunkSize: 1500,
+        chunkOverlap: 200,
       });
       const docs = await splitter.createDocuments([text]);
 
       vectorStore = await MemoryVectorStore.fromDocuments(docs, embeddings);
-      fs.writeFileSync(
+      await fs.promises.writeFile(
         VECTOR_STORE_FILE,
         JSON.stringify(vectorStore.memoryVectors, null, 2),
       );
       console.log("✅ New RAG Database Created and Permanently Saved to JSON!");
     } else {
-      console.log("⚠️ Shop data nahi mila!");
+      console.log("⚠️ Shop/Document data nahi mila!");
     }
   }
 }
 
-// ❌ summarizeMemory function hata diya speed ke liye!
-
-app.get("/api/history", (req, res) => {
+// ---------------------------------------------------------
+// 🚀 ENDPOINTS FOR SIDEBAR HISTORY
+// ---------------------------------------------------------
+app.get("/api/sessions", (req, res) => {
   try {
-    if (fs.existsSync(HISTORY_FILE)) {
-      const rawData = fs.readFileSync(HISTORY_FILE, "utf-8");
-
-      if (!rawData.trim()) {
-        return res.json({ success: true, history: [] });
-      }
-
-      const historyData = JSON.parse(rawData);
-      res.json({ success: true, history: historyData });
-    } else {
-      res.json({ success: true, history: [] });
-    }
+    const sessions = Object.keys(chatSessions).reverse();
+    res.json({ success: true, sessions });
   } catch (error) {
-    console.error("❌ History load karne mein error:", error);
+    console.error("❌ Sessions load error:", error);
+    res.status(500).json({ error: "Failed to load sessions" });
+  }
+});
+
+app.get("/api/history/:sessionId", (req, res) => {
+  try {
+    const sessionId = req.params.sessionId;
+    const history = chatSessions[sessionId] || [];
+    res.json({ success: true, history });
+  } catch (error) {
+    console.error("❌ Specific history load error:", error);
     res.status(500).json({ error: "Failed to load history" });
   }
 });
 
+// ---------------------------------------------------------
+// 🚀 MAIN CHAT API (WITH SWIPE-TO-REPLY CONTEXT LOGIC)
+// ---------------------------------------------------------
 app.post("/api/chat", async (req, res) => {
   try {
-    const userQuestion = req.body.question;
-    if (!userQuestion)
-      return res.status(400).json({ error: "Please provide a question" });
+    const userQuestion =
+      req.body.question || req.body.message || req.body.input;
+    const sessionId = req.body.sessionId || `Chat_${Date.now()}`;
 
-    console.log(`\n🗣️ Sawal: "${userQuestion}"`);
+    // 👇 NAYA: Frontend se bheja gaya swiped message pakdo
+    const replyingToText = req.body.replyingToText;
+
+    if (!userQuestion) {
+      return res.status(400).json({ error: "Please provide a question" });
+    }
+
+    // 🚀 SUPER HACK: AI ko context clearly samjhane ke liye prompt modify karo
+    let aiPromptInput = userQuestion;
+    if (replyingToText) {
+      aiPromptInput = `Context from previous message: "${replyingToText}"\nUser's follow-up question: "${userQuestion}"\n\nCRITICAL INSTRUCTION: Combine both to understand the full context before searching or answering.`;
+      console.log(
+        `🔗 Swipe Context Attached: ${replyingToText.substring(0, 30)}...`,
+      );
+    }
+
+    if (!chatSessions[sessionId]) {
+      chatSessions[sessionId] = [];
+    }
+
+    console.log(`\n🗣️ Sawal [${sessionId}]: "${userQuestion}"`);
     console.log("⏳ Agent Soch Raha Hai...");
 
-    // 1. Existing Tools
-    const tools = [new TavilySearchResults({ maxResults: 2 })];
+    // 1. Tavily Search Tool (Updated for Deep Search)
+    const tavilyTool = new DynamicStructuredTool({
+      name: "tavily_search_results_json",
+      description:
+        "Use this for real-time web searches, news, general knowledge, etc.",
+      schema: z.object({
+        query: z
+          .string()
+          .describe(
+            "CRITICAL: The search query MUST be highly specific. If the user asks a follow-up question (e.g., 'give an example'), you MUST combine it with the previous subject (e.g., search 'real stock market example of Golden Cross strategy' instead of just 'give an example').",
+          ),
+      }),
+      func: async ({ query }) => {
+        // 🚀 FIX: maxResults ko 5 kar diya taaki deep answers mil sakein
+        const t = new TavilySearchResults({ maxResults: 5 });
+        return await t.invoke({ input: query });
+      },
+    });
+    const tools = [tavilyTool];
 
     if (vectorStore) {
       tools.push(
-        createRetrieverTool(vectorStore.asRetriever(), {
-          name: "shop_database",
+        createRetrieverTool(vectorStore.asRetriever(3), {
+          name: "trading_document_guide",
           description:
-            "Use this tool to find information about Vivek Supermarket, local shop items, or any shop details.",
+            "STRICT RULE: Use this tool ONLY to find information about trading strategies, risk rules, or stock patterns. DO NOT use this for general tech queries, programming, or non-trading questions.",
         }),
       );
     }
 
-    // 2. Order Tool
-    const placeOrderTool = new DynamicTool({
+    const placeOrderTool = new DynamicStructuredTool({
       name: "place_order",
       description:
-        "STRICT RULE: Use this tool ONLY when the user explicitly asks to book, buy, or place an order. NEVER use this tool if the user is asking a general question, talking about people, or making small talk. Pass the items and quantities as a string.",
-      func: async (orderDetails) => {
+        "STRICT RULE: Use this tool ONLY when the user explicitly asks to book, buy, or place an order.",
+      schema: z.object({
+        orderDetails: z.string().describe("The items and quantities to order"),
+      }),
+      func: async ({ orderDetails }) => {
         console.log(`📝 Order Note Kiya Ja Raha Hai: ${orderDetails}`);
         const ORDER_FILE = "data/orders.json";
         let orders = [];
 
         if (fs.existsSync(ORDER_FILE)) {
-          orders = JSON.parse(fs.readFileSync(ORDER_FILE, "utf-8"));
+          orders = JSON.parse(await fs.promises.readFile(ORDER_FILE, "utf-8"));
         }
 
         orders.push({
@@ -150,73 +195,98 @@ app.post("/api/chat", async (req, res) => {
           date: new Date().toISOString(),
         });
 
-        fs.writeFileSync(ORDER_FILE, JSON.stringify(orders, null, 2));
-
+        await fs.promises.writeFile(
+          ORDER_FILE,
+          JSON.stringify(orders, null, 2),
+        );
         return "Order successfully saved to database. Confirm it politely with the user.";
       },
     });
-
     tools.push(placeOrderTool);
 
-    // 3. ✨ NAYA TOOL: Photographic Memory
-    const memorySearchTool = new DynamicTool({
+    const memorySearchTool = new DynamicStructuredTool({
       name: "search_old_memory",
       description:
-        "STRICT RULE: Use this tool ONLY if the user asks about a past conversation, old order, or something you don't remember in your immediate context. Pass a single keyword (like 'order', 'biscuit', or a name) to search.",
-      func: async (keyword) => {
+        "STRICT RULE: Use this tool ONLY if the user asks about a past conversation, old order, or something you don't remember in your immediate context.",
+      schema: z.object({
+        keyword: z.string().describe("A single keyword to search in history"),
+      }),
+      func: async ({ keyword }) => {
         console.log(
           `🔍 Agent Purani Yaadasht mein '${keyword}' dhoondh raha hai...`,
         );
-        let history = [];
-        if (fs.existsSync(HISTORY_FILE)) {
-          history = JSON.parse(fs.readFileSync(HISTORY_FILE, "utf-8"));
-        }
 
-        // Keyword ke hisaab se purane messages filter karna
-        const results = history.filter((chat) =>
+        let allMessages = [];
+        Object.values(chatSessions).forEach((sessionArray) => {
+          allMessages.push(...sessionArray);
+        });
+
+        const results = allMessages.filter((chat) =>
           chat.message.toLowerCase().includes(keyword.toLowerCase()),
         );
 
         if (results.length > 0) {
-          // Sirf aakhri 3 matches bhejo taaki token limit cross na ho
           return JSON.stringify(results.slice(-3));
         }
         return "Sorry, koi aisi purani baat record mein nahi mili.";
       },
     });
-
     tools.push(memorySearchTool);
 
+    // 🚀 FIX: AI ko ghadi (clock) aur calendar dena
+    const currentDate = new Date().toLocaleString("en-US", {
+      weekday: "long",
+      year: "numeric",
+      month: "long",
+      day: "numeric",
+    });
+
+    // 4. Prompt Template
     const prompt = ChatPromptTemplate.fromMessages([
       [
         "system",
-        `You are a highly capable AI Agent for Vivek Supermarket. Keep your answers concise and human-like. 
-        Rules for Tools:
-        1. Use 'shop_database' ONLY for checking shop information.
-        2. Use 'tavily_search_results_json' ONLY for real-time news, weather, or facts.
-        3. Use 'place_order' ONLY for placing orders. 
-        4. CRITICAL: If the user asks about their name, preferences, or recent conversation, DO NOT use any tools. Rely EXCLUSIVELY on your 'chat_history'.
-        5. IMPORTANT ANTI-CRASH RULE: ALWAYS write a short text thought or response BEFORE invoking any tool. NEVER return an empty text response when calling a tool.
-        6. BE EXTREMELY CONCISE. Give answers in 1 or 2 lines maximum. Do not explain unnecessary details. If giving an order confirmation, just say 'Order Confirmed'.
-        7. Use 'search_old_memory' ONLY to recall past chats if you don't find them in your current short-term memory.`,
+        `You are a highly intelligent AI Assistant. Your primary domain is trading, but you can answer anything using your tools.
+
+        CRITICAL TIME AWARENESS:
+        Today's current date is: ${currentDate}. 
+
+        CONTEXT RESOLUTION RULE:
+        - When the user asks a short follow-up question (like "give an example", "what about the other one?", "explain more"), YOU MUST look at the chat history and understand what they are referring to BEFORE using any tools.
+        
+        CRITICAL ROUTING RULES:
+        1. If the user asks about Trading Rules, Risk Management, or Strategies -> Use 'trading_document_guide'.
+        2. If the user asks about General Knowledge, Tech, Programming, AI tools, News, etc. -> IMMEDIATELY use 'tavily_search_results_json'.
+        3. If the user asks to book or place an order -> Use 'place_order'.
+        4. If the user asks about past context -> Use 'search_old_memory'.
+
+        WEB SEARCH STRICT RULES (ANTI-HALLUCINATION):
+        - If the user uses relative time words like "today" or "yesterday", convert them to the exact date before searching.
+        - If the search results DO NOT contain the exact answer, you MUST reply: "I couldn't find the exact information from the web." DO NOT hallucinate.
+        
+        - ALWAYS provide a final, natural language text response.
+        - Synthesize the tool output nicely into your answer.`,
       ],
       new MessagesPlaceholder("chat_history"),
       ["human", "{input}"],
       new MessagesPlaceholder("agent_scratchpad"),
     ]);
 
-    const agent = createToolCallingAgent({ llm, tools, prompt });
+    const agent = createToolCallingAgent({
+      llm,
+      tools,
+      prompt,
+      streamRunnable: false,
+    });
 
     const agentExecutor = new AgentExecutor({
       agent,
       tools,
       maxIterations: 3,
       returnIntermediateSteps: false,
+      verbose: true,
     });
 
-    // ⚡ SPEED FIX: Agent ko sirf aakhri 6 baatein hi do taaki wo fast soche
-    const recentChats = chatHistory.slice(-6);
-
+    const recentChats = chatSessions[sessionId].slice(-6);
     const formattedHistory = recentChats
       .filter((chat) => chat && chat.message && chat.role)
       .map((chat) => {
@@ -227,27 +297,41 @@ app.post("/api/chat", async (req, res) => {
       });
 
     const response = await agentExecutor.invoke({
-      input: userQuestion,
+      input: aiPromptInput, // 👈 YAHAN MODIFIED INPUT JA RAHA HAI JISME REPLY CONTEXT HAI
       chat_history: formattedHistory,
     });
 
-    console.log("✅ Agent Ne Faisla Liya!");
+    console.log("\n✅ Agent Ne Faisla Liya!");
+    console.log("🤖 RAW RESPONSE:", JSON.stringify(response, null, 2));
 
-    // ✅ DATABASE FIX: Saari baatein JSON DB mein hamesha ke liye save karo, kuch delete mat karo
-    chatHistory.push({ role: "User", message: userQuestion });
-    chatHistory.push({ role: "AI", message: response.output });
+    let finalAnswer = response.output || response.text || response.answer;
+    if (!finalAnswer || finalAnswer.trim() === "") {
+      finalAnswer =
+        "I'm sorry, I couldn't process that properly. Could you please rephrase your question?";
+    }
 
-    // Pura lamba array hamesha save hoga!
-    fs.writeFileSync(HISTORY_FILE, JSON.stringify(chatHistory, null, 2));
+    // Yahan original userQuestion save karenge taaki chat history mein "Context from previous message..." text na dikhe
+    chatSessions[sessionId].push({ role: "User", message: userQuestion });
+    chatSessions[sessionId].push({ role: "AI", message: finalAnswer });
 
-    res.json({ success: true, answer: response.output });
+    await fs.promises.writeFile(
+      HISTORY_FILE,
+      JSON.stringify(chatSessions, null, 2),
+    );
+
+    return res.json({
+      success: true,
+      answer: finalAnswer,
+      reply: finalAnswer,
+      sessionId: sessionId,
+    });
   } catch (error) {
     console.error("❌ Server Error:", error);
-    res.status(500).json({ error: "Internal Server Error" });
+    return res.status(500).json({ error: "Internal Server Error" });
   }
 });
 
-const PORT = 3000;
+const PORT = process.env.PORT || 3000;
 app.listen(PORT, "0.0.0.0", async () => {
   await initializeRAG();
   console.log(`🚀 Server running on http://0.0.0.0:${PORT}`);

@@ -1,27 +1,36 @@
 {
   "name": "langchain-starter",
   "version": "1.0.0",
-  "description": "",
-  "main": "src/index.js",
+  "description": "AI trading assistant backend with LangChain, Cohere, Gemini embeddings, Tavily search, and local JSON persistence.",
+  "main": "src/server.js",
   "type": "module",
   "scripts": {
-    "test": "echo \"Error: no test specified\" && exit 1"
+    "start": "node init && node src/server.js",
+    "dev": "node init && node --watch src/server.js"
   },
   "keywords": [],
   "author": "",
   "license": "ISC",
+  "engines": {
+    "node": ">=18.18.0"
+  },
   "dependencies": {
-    "@langchain/community": "^0.2.33",
-    "@langchain/core": "^1.1.46",
-    "@langchain/google-genai": "^2.1.30",
-    "@langchain/groq": "^0.0.10",
-    "@langchain/langgraph": "^1.2.9",
-    "@langchain/ollama": "^1.2.7",
-    "cors": "^2.8.6",
-    "dotenv": "^16.4.5",
-    "express": "^5.2.1",
-    "langchain": "^0.2.20",
-    "pdf-parse": "^2.4.5",
-    "zod": "^4.4.3"
+    "@langchain/cohere": "0.3.4",
+    "@langchain/community": "0.3.59",
+    "@langchain/core": "0.3.80",
+    "@langchain/google-genai": "0.2.18",
+    "@langchain/textsplitters": "0.1.0",
+    "cors": "2.8.6",
+    "dotenv": "16.6.1",
+    "express": "5.2.1",
+    "langchain": "0.3.37",
+    "zod": "3.25.76",
+    "zod-to-json-schema": "3.25.2"
+  },
+  "overrides": {
+    "@langchain/core": "0.3.80",
+    "@langchain/textsplitters": "0.1.0",
+    "zod": "3.25.76",
+    "zod-to-json-schema": "3.25.2"
   }
 }
